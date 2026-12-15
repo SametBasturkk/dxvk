@@ -312,10 +312,19 @@ namespace dxvk {
         workers = std::min(workers, h);
         if (uint64_t(w)*h < 4096) workers = 1;
         {
-          std::vector<std::jthread> jobs;
-          for (unsigned i=1;i<workers;i++)
-            jobs.emplace_back(encodeRows, h*i/workers, h*(i+1)/workers);
+          std::vector<std::thread> jobs;
+          jobs.reserve(workers - 1);
+          unsigned i = 1;
+          for (; i < workers; i++) {
+            try {
+              jobs.emplace_back(encodeRows, h*i/workers, h*(i+1)/workers);
+            } catch (const std::system_error&) {
+              break;
+            }
+          }
           encodeRows(0,h/workers);
+          if (i < workers) encodeRows(h*i/workers,h);
+          for (auto& job : jobs) job.join();
         }
         accepted = !failed.load(std::memory_order_relaxed);
         bytes += bc7 ? uint64_t(w)*h*16 : uint64_t(width)*height*channels;
