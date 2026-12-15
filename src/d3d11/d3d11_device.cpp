@@ -250,6 +250,7 @@ namespace dxvk {
     if (!ppTexture2D)
       return S_FALSE;
     
+    const auto nvLogicalDesc = desc;
     const bool nvLargeOriginal = desc.Width >= 512 && desc.Height >= 512;
     // Experimental physical mip removal. Public dimensions change as well.
     if (const char* setting = std::getenv("NEUROVRAM_MIP_STRIP");
@@ -372,6 +373,8 @@ namespace dxvk {
 
     try {
       Com<D3D11Texture2D> texture = new D3D11Texture2D(this, &desc, nullptr, nullptr);
+      if (nvLogicalDesc.Format != desc.Format || nvLogicalDesc.MipLevels != desc.MipLevels)
+        texture->GetCommonTexture()->NeuroVRAMSetLogicalDesc(nvLogicalDesc);
       bool shared = false;
       if (const char* opt = std::getenv("NEUROVRAM_DEDUP");
           opt && opt[0]=='1' && !nvInit.empty() && pInitialData == nvInit.data()) {
