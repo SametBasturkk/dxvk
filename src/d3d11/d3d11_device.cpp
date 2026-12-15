@@ -249,6 +249,37 @@ namespace dxvk {
     if (!ppTexture2D)
       return S_FALSE;
     
+    // Experimental physical mip removal. Public dimensions change as well.
+    if (const char* setting = std::getenv("NEUROVRAM_MIP_STRIP");
+        setting && (setting[0]=='1' || setting[0]=='2') && !setting[1]
+        && desc.Usage == D3D11_USAGE_IMMUTABLE
+        && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
+        && !desc.MiscFlags && !desc.CPUAccessFlags
+        && desc.ArraySize == 1 && desc.SampleDesc.Count == 1
+        && desc.Width >= 1024 && desc.Height >= 1024 && pInitialData
+        && (desc.Format == DXGI_FORMAT_BC7_UNORM ||
+            desc.Format == DXGI_FORMAT_BC1_UNORM ||
+            desc.Format == DXGI_FORMAT_BC4_UNORM ||
+            desc.Format == DXGI_FORMAT_BC5_UNORM ||
+            desc.Format == DXGI_FORMAT_R8_UNORM ||
+            desc.Format == DXGI_FORMAT_R8G8_UNORM ||
+            desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)) {
+      unsigned skip = unsigned(setting[0]-'0');
+      if (desc.MipLevels > skip && (desc.Width >> skip) >= 256
+          && (desc.Height >> skip) >= 256) {
+        bool valid = true;
+        for (unsigned mip=skip; mip<desc.MipLevels; mip++)
+          valid = valid && pInitialData[mip].pSysMem && pInitialData[mip].SysMemPitch;
+        if (valid) {
+          desc.Width >>= skip;
+          desc.Height >>= skip;
+          desc.MipLevels -= skip;
+          pInitialData += skip;
+          Logger::info(str::format("NeuroVRAM: experimental physical mip stripping=", skip,
+            " new extent=", desc.Width, "x", desc.Height));
+        }
+      }
+    }
     std::vector<std::vector<uint8_t>> nvData;
     std::vector<D3D11_SUBRESOURCE_DATA> nvInit;
     // Experimental conversion changes the public resource format; opt in only.
