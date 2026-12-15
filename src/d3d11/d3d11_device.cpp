@@ -1,3 +1,5 @@
+#include <atomic>
+#include <thread>
 #include <vector>
 #include <cstdlib>
 #include "neurovram_adaptive.h"
@@ -276,12 +278,15 @@ namespace dxvk {
         if (!data.pSysMem || data.SysMemPitch < (bc7 ? uint64_t(w)*16 : uint64_t(width)*channels)) { accepted = false; break; }
         nvData[mip].resize(size_t(w)*h*blockBytes);
         nvInit[mip] = {nvData[mip].data(), w*blockBytes, w*h*blockBytes};
-        for (uint32_t y = 0; y < h && accepted; y++)
+        std::atomic<bool> failed{false};
+        auto encodeRows = [&](uint32_t begin, uint32_t end) {
+        for (uint32_t y = begin; y < end && !failed.load(std::memory_order_relaxed); y++)
           for (uint32_t x = 0; x < w; x++) {
             auto out = nvData[mip].data() + (size_t(y)*w+x)*blockBytes;
             auto src = static_cast<const uint8_t*>(data.pSysMem);
+            bool ok;
             if (bc7) {
-              accepted = neurovram::convertBlock(src + size_t(y)*data.SysMemPitch + size_t(x)*16, out);
+              ok = neurovram::convertBlock(src + size_t(y)*data.SysMemPitch + size_t(x)*16, out);
             } else {
               uint8_t rgba[64] = {}, values[2][16] = {};
               for (unsigned i=0;i<16;i++) {
@@ -290,12 +295,29 @@ namespace dxvk {
                 if (channels==4) std::memcpy(rgba+i*4,pixel,4);
                 else for(unsigned c=0;c<channels;c++) values[c][i]=pixel[c];
               }
-              accepted = channels==4 ? neurovram::rgbaBlock(rgba,out) :
+              ok = channels==4 ? neurovram::rgbaBlock(rgba,out) :
                 neurovram::channelBlock(values[0],out) &&
                 (channels==1 || neurovram::channelBlock(values[1],out+8));
             }
-            if (!accepted) break;
+            if (!ok) { failed.store(true, std::memory_order_relaxed); break; }
           }
+        };
+        unsigned workers = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
+        if (const char* setting = std::getenv("NEUROVRAM_THREADS")) {
+          char* end = nullptr;
+          long value = std::strtol(setting, &end, 10);
+          if (end != setting && !*end && value >= 1 && value <= 16)
+            workers = unsigned(value);
+        }
+        workers = std::min(workers, h);
+        if (uint64_t(w)*h < 4096) workers = 1;
+        {
+          std::vector<std::jthread> jobs;
+          for (unsigned i=1;i<workers;i++)
+            jobs.emplace_back(encodeRows, h*i/workers, h*(i+1)/workers);
+          encodeRows(0,h/workers);
+        }
+        accepted = !failed.load(std::memory_order_relaxed);
         bytes += bc7 ? uint64_t(w)*h*16 : uint64_t(width)*height*channels;
         compressed += uint64_t(w)*h*blockBytes;
       }
