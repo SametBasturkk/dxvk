@@ -246,6 +246,8 @@ namespace dxvk {
      * \brief The DXVK image
      * \returns The DXVK image
      */
+    void NeuroVRAMShareImage(const Rc<DxvkImage>& image) { m_image = image; }
+
     Rc<DxvkImage> GetImage() const {
       return m_image;
     }
