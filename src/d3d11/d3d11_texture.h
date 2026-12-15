@@ -246,6 +246,20 @@ namespace dxvk {
      * \brief The DXVK image
      * \returns The DXVK image
      */
+    void NeuroVRAMSetLogicalDesc(const D3D11_COMMON_TEXTURE_DESC& desc) {
+      m_nvLogicalDesc = desc;
+      m_nvVirtualized = true;
+    }
+
+    const D3D11_COMMON_TEXTURE_DESC* NeuroVRAMLogicalDesc() const {
+      return m_nvVirtualized ? &m_nvLogicalDesc : &m_desc;
+    }
+
+    uint32_t NeuroVRAMPhysicalMip(uint32_t logicalMip) const {
+      const uint32_t skip = NeuroVRAMLogicalDesc()->MipLevels - m_desc.MipLevels;
+      return logicalMip <= skip ? 0 : std::min(logicalMip - skip, m_desc.MipLevels - 1);
+    }
+
     void NeuroVRAMShareImage(const Rc<DxvkImage>& image) { m_image = image; }
 
     Rc<DxvkImage> GetImage() const {
@@ -579,6 +593,8 @@ namespace dxvk {
     D3D11Device*                  m_device;
     D3D11_RESOURCE_DIMENSION      m_dimension;
     D3D11_COMMON_TEXTURE_DESC     m_desc;
+    D3D11_COMMON_TEXTURE_DESC     m_nvLogicalDesc = {};
+    bool m_nvVirtualized = false;
     D3D11_ON_12_RESOURCE_INFO     m_11on12;
     D3D11_COMMON_TEXTURE_MAP_MODE m_mapMode;
     DXGI_USAGE                    m_dxgiUsage;
