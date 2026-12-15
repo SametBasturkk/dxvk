@@ -1,3 +1,4 @@
+#include <vector>
 #include <cstdlib>
 #include "neurovram_mode6.h"
 #include <algorithm>
@@ -246,9 +247,11 @@ namespace dxvk {
     if (!ppTexture2D)
       return S_FALSE;
     
-    // Observe conversion eligibility without changing application resource semantics.
+    std::vector<std::vector<uint8_t>> nvData;
+    std::vector<D3D11_SUBRESOURCE_DATA> nvInit;
+    // Experimental conversion changes the public resource format; opt in only.
     // A later backing implementation must handle copies and readback before enabling conversion.
-    if (const char* nv = std::getenv("NEUROVRAM_ANALYZE"); nv && nv[0] == '1'
+    if (const char* nv = std::getenv("NEUROVRAM"); nv && nv[0] == '1'
         && desc.Format == DXGI_FORMAT_BC7_UNORM
         && desc.Usage == D3D11_USAGE_IMMUTABLE
         && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
@@ -257,21 +260,28 @@ namespace dxvk {
         && desc.Width >= 512 && desc.Height >= 512 && pInitialData) {
       uint64_t bytes = 0;
       bool accepted = true;
+      nvData.resize(desc.MipLevels);
+      nvInit.resize(desc.MipLevels);
       for (uint32_t mip = 0; mip < desc.MipLevels && accepted; mip++) {
         uint32_t w = (std::max(1u, desc.Width >> mip) + 3) / 4;
         uint32_t h = (std::max(1u, desc.Height >> mip) + 3) / 4;
         const auto& data = pInitialData[mip];
         if (!data.pSysMem || data.SysMemPitch < uint64_t(w)*16) { accepted = false; break; }
+        nvData[mip].resize(size_t(w)*h*8);
+        nvInit[mip] = {nvData[mip].data(), w*8, w*h*8};
         for (uint32_t y = 0; y < h && accepted; y++)
           for (uint32_t x = 0; x < w; x++) {
-            uint8_t out[8];
+            auto out = nvData[mip].data() + (size_t(y)*w+x)*8;
             auto src = static_cast<const uint8_t*>(data.pSysMem) + size_t(y)*data.SysMemPitch + size_t(x)*16;
             if (!neurovram::convertBlock(src, out)) { accepted = false; break; }
           }
         bytes += uint64_t(w)*h*16;
       }
-      if (accepted)
-        Logger::info(str::format("NeuroVRAM: candidate potential payload savings=", bytes/2, " bytes (analysis only)"));
+      if (accepted) {
+        desc.Format = DXGI_FORMAT_BC1_UNORM;
+        pInitialData = nvInit.data();
+        Logger::info(str::format("NeuroVRAM: experimental BC1 backing payload savings=", bytes/2, " bytes"));
+      }
     }
 
     try {
