@@ -1,6 +1,6 @@
 #include <vector>
 #include <cstdlib>
-#include "neurovram_mode6.h"
+#include "neurovram_adaptive.h"
 #include <algorithm>
 #include <cstring>
 
@@ -252,35 +252,57 @@ namespace dxvk {
     // Experimental conversion changes the public resource format; opt in only.
     // A later backing implementation must handle copies and readback before enabling conversion.
     if (const char* nv = std::getenv("NEUROVRAM"); nv && nv[0] == '1'
-        && desc.Format == DXGI_FORMAT_BC7_UNORM
+        && (desc.Format == DXGI_FORMAT_BC7_UNORM || desc.Format == DXGI_FORMAT_R8_UNORM || desc.Format == DXGI_FORMAT_R8G8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
         && desc.Usage == D3D11_USAGE_IMMUTABLE
         && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
         && !desc.MiscFlags && !desc.CPUAccessFlags
         && desc.ArraySize == 1 && desc.SampleDesc.Count == 1
         && desc.Width >= 512 && desc.Height >= 512 && pInitialData) {
-      uint64_t bytes = 0;
+      const bool bc7 = desc.Format == DXGI_FORMAT_BC7_UNORM;
+      const unsigned channels = desc.Format == DXGI_FORMAT_R8_UNORM ? 1 :
+        desc.Format == DXGI_FORMAT_R8G8_UNORM ? 2 : 4;
+      const unsigned blockBytes = !bc7 && channels == 2 ? 16 : 8;
+      const DXGI_FORMAT target = bc7 || channels == 4 ? DXGI_FORMAT_BC1_UNORM :
+        channels == 1 ? DXGI_FORMAT_BC4_UNORM : DXGI_FORMAT_BC5_UNORM;
+      uint64_t bytes = 0, compressed = 0;
       bool accepted = true;
       nvData.resize(desc.MipLevels);
       nvInit.resize(desc.MipLevels);
       for (uint32_t mip = 0; mip < desc.MipLevels && accepted; mip++) {
-        uint32_t w = (std::max(1u, desc.Width >> mip) + 3) / 4;
-        uint32_t h = (std::max(1u, desc.Height >> mip) + 3) / 4;
+        uint32_t width = std::max(1u, desc.Width >> mip);
+        uint32_t height = std::max(1u, desc.Height >> mip);
+        uint32_t w = (width+3)/4, h = (height+3)/4;
         const auto& data = pInitialData[mip];
-        if (!data.pSysMem || data.SysMemPitch < uint64_t(w)*16) { accepted = false; break; }
-        nvData[mip].resize(size_t(w)*h*8);
-        nvInit[mip] = {nvData[mip].data(), w*8, w*h*8};
+        if (!data.pSysMem || data.SysMemPitch < (bc7 ? uint64_t(w)*16 : uint64_t(width)*channels)) { accepted = false; break; }
+        nvData[mip].resize(size_t(w)*h*blockBytes);
+        nvInit[mip] = {nvData[mip].data(), w*blockBytes, w*h*blockBytes};
         for (uint32_t y = 0; y < h && accepted; y++)
           for (uint32_t x = 0; x < w; x++) {
-            auto out = nvData[mip].data() + (size_t(y)*w+x)*8;
-            auto src = static_cast<const uint8_t*>(data.pSysMem) + size_t(y)*data.SysMemPitch + size_t(x)*16;
-            if (!neurovram::convertBlock(src, out)) { accepted = false; break; }
+            auto out = nvData[mip].data() + (size_t(y)*w+x)*blockBytes;
+            auto src = static_cast<const uint8_t*>(data.pSysMem);
+            if (bc7) {
+              accepted = neurovram::convertBlock(src + size_t(y)*data.SysMemPitch + size_t(x)*16, out);
+            } else {
+              uint8_t rgba[64] = {}, values[2][16] = {};
+              for (unsigned i=0;i<16;i++) {
+                auto pixel = src + size_t(std::min(height-1,y*4+i/4))*data.SysMemPitch
+                  + size_t(std::min(width-1,x*4+i%4))*channels;
+                if (channels==4) std::memcpy(rgba+i*4,pixel,4);
+                else for(unsigned c=0;c<channels;c++) values[c][i]=pixel[c];
+              }
+              accepted = channels==4 ? neurovram::rgbaBlock(rgba,out) :
+                neurovram::channelBlock(values[0],out) &&
+                (channels==1 || neurovram::channelBlock(values[1],out+8));
+            }
+            if (!accepted) break;
           }
-        bytes += uint64_t(w)*h*16;
+        bytes += bc7 ? uint64_t(w)*h*16 : uint64_t(width)*height*channels;
+        compressed += uint64_t(w)*h*blockBytes;
       }
-      if (accepted) {
-        desc.Format = DXGI_FORMAT_BC1_UNORM;
+      if (accepted && compressed < bytes) {
+        desc.Format = target;
         pInitialData = nvInit.data();
-        Logger::info(str::format("NeuroVRAM: experimental BC1 backing payload savings=", bytes/2, " bytes"));
+        Logger::info(str::format("NeuroVRAM: adaptive backing format=", uint32_t(target), " payload savings=", bytes-compressed, " bytes"));
       }
     }
 
