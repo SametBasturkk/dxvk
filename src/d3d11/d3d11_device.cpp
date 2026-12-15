@@ -554,6 +554,33 @@ namespace dxvk {
     D3D11_COMMON_RESOURCE_DESC resourceDesc;
     GetCommonResourceDesc(pResource, &resourceDesc);
     
+    // Opt-in logical SRV translation. Keep public resource metadata unchanged
+    // until copy/readback and shader queries are virtualized.
+    D3D11_SHADER_RESOURCE_VIEW_DESC1 nvPhysicalView = {};
+    if (pDesc && resourceDesc.Dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+      auto tex = GetCommonTexture(pResource);
+      const auto* logical = tex->NeuroVRAMLogicalDesc();
+      const auto* physical = tex->Desc();
+      const char* opt = std::getenv("NEUROVRAM_VIRTUAL_SRV");
+      if (opt && opt[0]=='1' && logical != physical &&
+          pDesc->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D &&
+          pDesc->Texture2D.PlaneSlice == 0 &&
+          pDesc->Format == logical->Format) {
+        const uint32_t first = pDesc->Texture2D.MostDetailedMip;
+        const uint32_t count = pDesc->Texture2D.MipLevels;
+        if (first >= logical->MipLevels || !count ||
+            (count != ~0u && count > logical->MipLevels - first))
+          return E_INVALIDARG;
+        const uint32_t last = count == ~0u ? logical->MipLevels - 1 : first + count - 1;
+        nvPhysicalView = *pDesc;
+        nvPhysicalView.Format = physical->Format;
+        nvPhysicalView.Texture2D.MostDetailedMip = tex->NeuroVRAMPhysicalMip(first);
+        nvPhysicalView.Texture2D.MipLevels = tex->NeuroVRAMPhysicalMip(last)
+          - nvPhysicalView.Texture2D.MostDetailedMip + 1;
+        pDesc = &nvPhysicalView;
+      }
+    }
+
     // The description is optional. If omitted, we'll create
     // a view that covers all subresources of the image.
     D3D11_SHADER_RESOURCE_VIEW_DESC1 desc;
