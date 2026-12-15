@@ -249,6 +249,7 @@ namespace dxvk {
     if (!ppTexture2D)
       return S_FALSE;
     
+    const bool nvLargeOriginal = desc.Width >= 512 && desc.Height >= 512;
     // Experimental physical mip removal. Public dimensions change as well.
     if (const char* setting = std::getenv("NEUROVRAM_MIP_STRIP");
         setting && (setting[0]=='1' || setting[0]=='2') && !setting[1]
@@ -290,7 +291,7 @@ namespace dxvk {
         && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
         && !desc.MiscFlags && !desc.CPUAccessFlags
         && desc.ArraySize == 1 && desc.SampleDesc.Count == 1
-        && desc.Width >= 512 && desc.Height >= 512 && pInitialData) {
+        && nvLargeOriginal && desc.Width >= 256 && desc.Height >= 256 && pInitialData) {
       const bool bc7 = desc.Format == DXGI_FORMAT_BC7_UNORM;
       const unsigned channels = desc.Format == DXGI_FORMAT_R8_UNORM ? 1 :
         desc.Format == DXGI_FORMAT_R8G8_UNORM ? 2 : 4;
