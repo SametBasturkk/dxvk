@@ -72,6 +72,7 @@ namespace dxvk {
     delete m_d3d10Device;
     m_context = nullptr;
     delete m_initializer;
+    m_nvCache.clear();
   }
   
   
@@ -371,6 +372,39 @@ namespace dxvk {
 
     try {
       Com<D3D11Texture2D> texture = new D3D11Texture2D(this, &desc, nullptr, nullptr);
+      bool shared = false;
+      if (const char* opt = std::getenv("NEUROVRAM_DEDUP");
+          opt && opt[0]=='1' && !nvInit.empty() && pInitialData == nvInit.data()) {
+        std::vector<uint8_t> key;
+        for (const auto& mip : nvData)
+          key.insert(key.end(), mip.begin(), mip.end());
+        std::lock_guard<std::mutex> lock(m_nvMutex);
+        for (const auto& entry : m_nvCache) {
+          if (entry.format == desc.Format && entry.width == desc.Width &&
+              entry.height == desc.Height && entry.levels == desc.MipLevels &&
+              entry.bytes == key) {
+            texture->GetCommonTexture()->NeuroVRAMShareImage(entry.image);
+            shared = true;
+            Logger::info(str::format("NeuroVRAM: shared immutable backing bytes=", key.size()));
+            break;
+          }
+        }
+        if (!shared) {
+          m_initializer->InitTexture(texture->GetCommonTexture(), pInitialData);
+          constexpr size_t limit = 64u * 1024u * 1024u;
+          if (key.size() <= limit) {
+            while (!m_nvCache.empty() && (m_nvCacheBytes + key.size() > limit || m_nvCache.size() >= 256)) {
+              m_nvCacheBytes -= m_nvCache.front().bytes.size();
+              m_nvCache.erase(m_nvCache.begin());
+            }
+            m_nvCacheBytes += key.size();
+            m_nvCache.push_back({desc.Format,desc.Width,desc.Height,desc.MipLevels,
+              std::move(key),texture->GetCommonTexture()->GetImage()});
+          }
+          shared = true;
+        }
+      }
+      if (!shared)
       m_initializer->InitTexture(texture->GetCommonTexture(), pInitialData);
       *ppTexture2D = texture.ref();
       return S_OK;
