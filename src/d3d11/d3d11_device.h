@@ -1,3 +1,5 @@
+#include <mutex>
+#include <vector>
 #pragma once
 
 #include <mutex>
@@ -506,6 +508,16 @@ namespace dxvk {
     DxvkShaderOptions               m_shaderOptions = { };
 
     DxvkCsChunkPool                 m_csChunkPool;
+
+    struct NeuroVRAMEntry {
+      DXGI_FORMAT format;
+      uint32_t width, height, levels;
+      std::vector<uint8_t> bytes;
+      Rc<DxvkImage> image;
+    };
+    std::mutex m_nvMutex;
+    std::vector<NeuroVRAMEntry> m_nvCache;
+    size_t m_nvCacheBytes = 0;
 
     D3D11Initializer*               m_initializer = nullptr;
     D3D10Device*                    m_d3d10Device = nullptr;
