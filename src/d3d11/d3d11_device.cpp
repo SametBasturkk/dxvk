@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include "neurovram_mode6.h"
 #include <algorithm>
 #include <cstring>
 
@@ -244,6 +246,34 @@ namespace dxvk {
     if (!ppTexture2D)
       return S_FALSE;
     
+    // Observe conversion eligibility without changing application resource semantics.
+    // A later backing implementation must handle copies and readback before enabling conversion.
+    if (const char* nv = std::getenv("NEUROVRAM_ANALYZE"); nv && nv[0] == '1'
+        && desc.Format == DXGI_FORMAT_BC7_UNORM
+        && desc.Usage == D3D11_USAGE_IMMUTABLE
+        && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
+        && !desc.MiscFlags && !desc.CPUAccessFlags
+        && desc.ArraySize == 1 && desc.SampleDesc.Count == 1
+        && desc.Width >= 512 && desc.Height >= 512 && pInitialData) {
+      uint64_t bytes = 0;
+      bool accepted = true;
+      for (uint32_t mip = 0; mip < desc.MipLevels && accepted; mip++) {
+        uint32_t w = (std::max(1u, desc.Width >> mip) + 3) / 4;
+        uint32_t h = (std::max(1u, desc.Height >> mip) + 3) / 4;
+        const auto& data = pInitialData[mip];
+        if (!data.pSysMem || data.SysMemPitch < uint64_t(w)*16) { accepted = false; break; }
+        for (uint32_t y = 0; y < h && accepted; y++)
+          for (uint32_t x = 0; x < w; x++) {
+            uint8_t out[8];
+            auto src = static_cast<const uint8_t*>(data.pSysMem) + size_t(y)*data.SysMemPitch + size_t(x)*16;
+            if (!neurovram::convertBlock(src, out)) { accepted = false; break; }
+          }
+        bytes += uint64_t(w)*h*16;
+      }
+      if (accepted)
+        Logger::info(str::format("NeuroVRAM: candidate potential payload savings=", bytes/2, " bytes (analysis only)"));
+    }
+
     try {
       Com<D3D11Texture2D> texture = new D3D11Texture2D(this, &desc, nullptr, nullptr);
       m_initializer->InitTexture(texture->GetCommonTexture(), pInitialData);
