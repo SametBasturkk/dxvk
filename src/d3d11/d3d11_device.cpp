@@ -251,10 +251,13 @@ namespace dxvk {
       return S_FALSE;
     
     const auto nvLogicalDesc = desc;
+    const auto* nvOriginalData = pInitialData;
+    const char* nvProfile = std::getenv("NEUROVRAM_GAME_PROFILE");
+    const bool nvGame = nvProfile && nvProfile[0]=='1' && !nvProfile[1];
     const bool nvLargeOriginal = desc.Width >= 512 && desc.Height >= 512;
     // Experimental physical mip removal. Public dimensions change as well.
     if (const char* setting = std::getenv("NEUROVRAM_MIP_STRIP");
-        setting && (setting[0]=='1' || setting[0]=='2') && !setting[1]
+        !nvGame && setting && (setting[0]=='1' || setting[0]=='2') && !setting[1]
         && desc.Usage == D3D11_USAGE_IMMUTABLE
         && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
         && !desc.MiscFlags && !desc.CPUAccessFlags
@@ -288,6 +291,7 @@ namespace dxvk {
     // Experimental conversion changes the public resource format; opt in only.
     // A later backing implementation must handle copies and readback before enabling conversion.
     if (const char* nv = std::getenv("NEUROVRAM"); nv && nv[0] == '1'
+        && (!nvGame || desc.Format == DXGI_FORMAT_BC7_UNORM)
         && (desc.Format == DXGI_FORMAT_BC7_UNORM || desc.Format == DXGI_FORMAT_R8_UNORM || desc.Format == DXGI_FORMAT_R8G8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
         && desc.Usage == D3D11_USAGE_IMMUTABLE
         && desc.BindFlags == D3D11_BIND_SHADER_RESOURCE
@@ -377,7 +381,7 @@ namespace dxvk {
         texture->GetCommonTexture()->NeuroVRAMSetLogicalDesc(nvLogicalDesc);
       bool shared = false;
       if (const char* opt = std::getenv("NEUROVRAM_DEDUP");
-          opt && opt[0]=='1' && !nvInit.empty() && pInitialData == nvInit.data()) {
+          !nvGame && opt && opt[0]=='1' && !nvInit.empty() && pInitialData == nvInit.data()) {
         std::vector<uint8_t> key;
         for (const auto& mip : nvData)
           key.insert(key.end(), mip.begin(), mip.end());
@@ -412,6 +416,17 @@ namespace dxvk {
       *ppTexture2D = texture.ref();
       return S_OK;
     } catch (const DxvkError& e) {
+      if (nvLogicalDesc.Format != desc.Format || nvLogicalDesc.MipLevels != desc.MipLevels) {
+        Logger::warn("NeuroVRAM: backing creation failed; retrying original texture");
+        try {
+          Com<D3D11Texture2D> original = new D3D11Texture2D(this, &nvLogicalDesc, nullptr, nullptr);
+          m_initializer->InitTexture(original->GetCommonTexture(), nvOriginalData);
+          *ppTexture2D = original.ref();
+          return S_OK;
+        } catch (const DxvkError& fallback) {
+          Logger::err(fallback.message());
+        }
+      }
       Logger::err(e.message());
       return E_INVALIDARG;
     }
